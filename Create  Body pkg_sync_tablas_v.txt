@@ -1,0 +1,153 @@
+CREATE OR REPLACE PACKAGE BODY SOCRATES_VS_BLACKBOARD.pkg_sync_tablas_v AS
+  ------------------------------------------------------------------
+  -- SINCRONIZA MATRICULA CON CONTEO
+  ------------------------------------------------------------------
+
+  PROCEDURE sync_matricula_with_count(p_registros_procesados OUT NUMBER) IS
+    v_deletions1 NUMBER := 0;
+  	v_deletions2 NUMBER := 0;
+    v_update1 NUMBER := 0;
+  	v_update2 NUMBER := 0;
+    v_insert1 NUMBER := 0;
+    v_insert2 NUMBER := 0;
+  BEGIN
+	  
+------------------------------------------------------------------
+    -- Guardar los registros que YA estaban DISABLED
+    ------------------------------------------------------------------
+    INSERT INTO SOCRATES_VS_BLACKBOARD.GTT_DISABLED
+    (
+        EXTERNAL_COURSE_KEY,
+        EXTERNAL_PERSON_KEY,
+        ROLE
+    )
+    SELECT
+        EXTERNAL_COURSE_KEY,
+        EXTERNAL_PERSON_KEY,
+        ROLE        
+    FROM SOCRATES_VS_BLACKBOARD.PARAMETRO_MATRICULA_CONSOLIDA
+    WHERE ROW_STATUS ='DISABLED';	  
+	
+    v_insert1 := SQL%ROWCOUNT;
+	  
+    ------------------------------------------------------------------
+    -- Insertar registros nuevos
+    ------------------------------------------------------------------
+  
+	    INSERT INTO SOCRATES_VS_BLACKBOARD.PARAMETRO_MATRICULA_CONSOLIDA
+			(
+			    EXTERNAL_COURSE_KEY,
+			    EXTERNAL_PERSON_KEY,
+			    ROLE,
+			    DATA_SOURCE_KEY,
+			    AVAILABLE_IND,
+			    ROW_STATUS
+			)
+		SELECT
+		    T.EXTERNAL_COURSE_KEY,
+		    T.EXTERNAL_PERSON_KEY,
+		    T.ROLE,
+		    T.DATA_SOURCE_KEY,
+		    'Y',
+		    'ENABLED'
+		FROM INTACAD.PARAMETRO_MATRICULA T
+		WHERE T.AVAILABLE_IND = 'Y'
+		AND NOT EXISTS
+			(
+			    SELECT 1
+			    FROM SOCRATES_VS_BLACKBOARD.PARAMETRO_MATRICULA_CONSOLIDA P
+			    WHERE P.EXTERNAL_COURSE_KEY = T.EXTERNAL_COURSE_KEY
+			      AND P.EXTERNAL_PERSON_KEY = T.EXTERNAL_PERSON_KEY
+			      AND P.ROLE = T.ROLE
+			);
+        
+    v_insert2 := SQL%ROWCOUNT;
+	  
+    ------------------------------------------------------------------
+    -- Reactivar registros
+    ------------------------------------------------------------------
+    UPDATE SOCRATES_VS_BLACKBOARD.PARAMETRO_MATRICULA_CONSOLIDA P
+       SET AVAILABLE_IND='Y', ROW_STATUS='ENABLED' 
+    WHERE P.ROW_STATUS = 'DISABLED' AND P.AVAILABLE_IND  = 'N'
+      AND EXISTS
+      (
+        SELECT 1
+        FROM INTACAD.PARAMETRO_MATRICULA T
+        WHERE P.EXTERNAL_COURSE_KEY=T.EXTERNAL_COURSE_KEY
+          AND P.EXTERNAL_PERSON_KEY=T.EXTERNAL_PERSON_KEY
+          AND P.ROLE=T.ROLE
+          AND T.AVAILABLE_IND  = 'Y'
+    );	  
+	  
+     v_update1 := SQL%ROWCOUNT;  
+    
+    ------------------------------------------------------------------
+    -- Deshabilitar los que desaparecieron
+    ------------------------------------------------------------------
+	  
+    UPDATE SOCRATES_VS_BLACKBOARD.PARAMETRO_MATRICULA_CONSOLIDA P
+   	SET P.AVAILABLE_IND = 'N',
+       	P.ROW_STATUS    = 'DISABLED'
+	WHERE P.ROW_STATUS = 'ENABLED'
+	AND NOT EXISTS
+	(
+	    SELECT 1
+	    FROM INTACAD.PARAMETRO_MATRICULA T
+	    WHERE T.EXTERNAL_COURSE_KEY = P.EXTERNAL_COURSE_KEY
+	      AND T.EXTERNAL_PERSON_KEY = P.EXTERNAL_PERSON_KEY
+	      AND T.ROLE                = P.ROLE
+	      AND T.AVAILABLE_IND = 'Y'
+	);
+    
+	v_update2 := SQL%ROWCOUNT;
+	
+    ------------------------------------------------------------------
+    -- Eliminar únicamente los que YA estaban DISABLED
+    ------------------------------------------------------------------
+	DELETE FROM SOCRATES_VS_BLACKBOARD.PARAMETRO_MATRICULA_CONSOLIDA P
+	WHERE EXISTS
+	(
+	    SELECT 1
+	    FROM GTT_DISABLED G
+	    WHERE G.EXTERNAL_COURSE_KEY = P.EXTERNAL_COURSE_KEY
+	      AND G.EXTERNAL_PERSON_KEY = P.EXTERNAL_PERSON_KEY
+	      AND G.ROLE                = P.ROLE
+	)
+	AND NOT EXISTS
+	(
+	    SELECT 1
+	    FROM INTACAD.PARAMETRO_MATRICULA T
+	    WHERE T.EXTERNAL_COURSE_KEY = P.EXTERNAL_COURSE_KEY
+	      AND T.EXTERNAL_PERSON_KEY = P.EXTERNAL_PERSON_KEY
+	      AND T.ROLE                = P.ROLE
+	      AND T.AVAILABLE_IND = 'Y'
+	);
+    
+	v_deletions1 := SQL%ROWCOUNT;  
+	  
+    
+    ------------------------------------------------------------------
+    -- TOTAL PROCESADOS
+    ------------------------------------------------------------------
+    p_registros_procesados := v_deletions1 + v_deletions2 +  v_insert1 + v_insert1 + v_update1 + v_update2;
+
+    COMMIT;
+
+  EXCEPTION
+    WHEN OTHERS THEN
+      ROLLBACK;
+      RAISE;
+  END sync_matricula_with_count;
+
+  ------------------------------------------------------------------
+  -- FUNCION PARA OBTENER EL CONTEO (SSIS)
+  ------------------------------------------------------------------
+  FUNCTION get_matricula_count RETURN NUMBER IS
+    PRAGMA AUTONOMOUS_TRANSACTION;
+    v_count NUMBER;
+  BEGIN
+    sync_matricula_with_count(v_count);
+    RETURN v_count;
+  END get_matricula_count;
+
+END pkg_sync_tablas_v;
